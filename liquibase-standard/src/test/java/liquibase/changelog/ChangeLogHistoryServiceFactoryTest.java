@@ -1,9 +1,18 @@
 package liquibase.changelog;
 
+import liquibase.Liquibase;
 import liquibase.Scope;
+import liquibase.database.Database;
+import liquibase.database.DatabaseFactory;
 import liquibase.database.core.PostgresDatabase;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
 import org.junit.Before;
 import org.junit.Test;
+
+import java.lang.reflect.Field;
+import java.sql.DriverManager;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -103,6 +112,57 @@ public class ChangeLogHistoryServiceFactoryTest {
         factory.resetAll();
 
         assertThat(registered.resetCount).isEqualTo(1);
+    }
+
+    /**
+     * The factory is a JVM-wide singleton, so a service it keeps past its database's close() pins that
+     * database, its connection and whatever the caller reaches through it (e.g. a closed Spring
+     * application context, via the DataSource) for the life of the JVM.
+     */
+    @Test
+    public void closingTheDatabaseAfterAnUpdateReleasesItsService() throws Exception {
+        Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(
+                DriverManager.getConnection("jdbc:h2:mem:ChangeLogHistoryServiceFactoryTest", "sa", "")));
+        Liquibase liquibase = new Liquibase("liquibase/test-changelog-one-table.xml",
+                new ClassLoaderResourceAccessor(), database);
+        liquibase.update();
+        assertThat(holdsServiceFor(database)).isTrue();
+
+        liquibase.close();
+
+        assertThat(holdsServiceFor(database)).isFalse();
+    }
+
+    /**
+     * unregisterDatabase() runs when a database is closed, which can happen while other executions are
+     * still running against other databases. It must end only the closed database's binding.
+     */
+    @Test
+    public void unregisterDatabaseOnlyAffectsGivenDatabase() throws Exception {
+        PostgresDatabase databaseA = new PostgresDatabase();
+        PostgresDatabase databaseB = new PostgresDatabase();
+        ChangeLogHistoryService serviceA = new StandardChangeLogHistoryService();
+        serviceA.setDatabase(databaseA);
+        ChangeLogHistoryService serviceB = new StandardChangeLogHistoryService();
+        serviceB.setDatabase(databaseB);
+        factory.registerForDatabase(databaseA, serviceA);
+        factory.registerForDatabase(databaseB, serviceB);
+
+        factory.unregisterDatabase(databaseA);
+
+        assertThat(holdsServiceFor(databaseA)).isFalse();
+        assertThat(factory.getChangeLogService(databaseB)).isSameAs(serviceB);
+    }
+
+    /**
+     * Scans by identity rather than looking the database up: a JDBC database's hashCode follows its
+     * connection's, which changes once the connection is closed.
+     */
+    private boolean holdsServiceFor(Database database) throws Exception {
+        Field servicesField = ChangeLogHistoryServiceFactory.class.getDeclaredField("services");
+        servicesField.setAccessible(true);
+        Map<?, ?> services = (Map<?, ?>) servicesField.get(factory);
+        return services.keySet().stream().anyMatch(key -> key == database);
     }
 
     private static class RecordingChangeLogHistoryService extends StandardChangeLogHistoryService {

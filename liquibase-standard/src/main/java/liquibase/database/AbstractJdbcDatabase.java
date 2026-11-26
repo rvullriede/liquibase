@@ -1148,6 +1148,8 @@ public abstract class AbstractJdbcDatabase implements Database {
     public void close() throws DatabaseException {
         boolean tryingToSetAutoCommit = false;
         Scope.getCurrentScope().getSingleton(ExecutorService.class).clearExecutor("jdbc", this);
+        // Must run while the connection is open: hashCode() follows JdbcConnection's, which changes once it is closed.
+        Scope.getCurrentScope().getSingleton(ChangeLogHistoryServiceFactory.class).unregisterDatabase(this);
         try (final DatabaseConnection localConnection = getConnection()) {
             if (localConnection != null && previousAutoCommit != null) {
                 tryingToSetAutoCommit = true;

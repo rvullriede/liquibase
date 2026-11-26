@@ -117,6 +117,16 @@ public class ChangeLogHistoryServiceFactory extends AbstractPluginFactory<Change
     }
 
     /**
+     * Drops the {@link ChangeLogHistoryService} bound to just the given database, ending the binding that
+     * {@link #resetDatabase(Database)} keeps. Called when the database is closed: this factory is a single
+     * JVM-wide singleton, so an entry kept past that point pins the database and its connection for the
+     * life of the JVM.
+     */
+    public synchronized void unregisterDatabase(Database database) {
+        services.remove(database);
+    }
+
+    /**
      * Resets and drops every database's {@link ChangeLogHistoryService}, discovered and
      * {@link #registerForDatabase} registered alike. This is a full JVM-wide teardown; cleanup paths
      * belonging to a single execution should use {@link #resetDatabase(Database)} instead, so they
